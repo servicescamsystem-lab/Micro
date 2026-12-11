@@ -1,6 +1,8 @@
 import { Bluetooth, Mic, RefreshCw, Speaker, Volume2, X } from 'lucide-react';
 import { AudioDeviceOption } from '../audio/types';
 
+export type NoiseFilterLevel = 'low' | 'medium' | 'high';
+
 interface BluetoothSheetProps {
   isOpen: boolean;
   onClose: () => void;
@@ -11,10 +13,12 @@ interface BluetoothSheetProps {
   supportsOutputSelection: boolean;
   permissionGranted: boolean;
   bluetoothA2dpMode: boolean;
+  noiseFilterLevel: NoiseFilterLevel;
   isTestingTone: boolean;
   onSelectInput: (deviceId: string) => void;
   onSelectOutput: (deviceId: string) => void;
   onToggleBluetoothA2dpMode: () => void;
+  onSelectNoiseFilter: (level: NoiseFilterLevel) => void;
   onRefreshDevices: () => void;
   onRequestPermission: () => void;
   onPlayTestTone: () => void;
@@ -30,15 +34,23 @@ export function BluetoothSheet({
   supportsOutputSelection,
   permissionGranted,
   bluetoothA2dpMode,
+  noiseFilterLevel,
   isTestingTone,
   onSelectInput,
   onSelectOutput,
   onToggleBluetoothA2dpMode,
+  onSelectNoiseFilter,
   onRefreshDevices,
   onRequestPermission,
   onPlayTestTone,
 }: BluetoothSheetProps) {
   if (!isOpen) return null;
+
+  const filterLevels: { id: NoiseFilterLevel; label: string }[] = [
+    { id: 'low', label: 'Suave' },
+    { id: 'medium', label: 'Normal' },
+    { id: 'high', label: 'Fuerte' },
+  ];
 
   return (
     <div
@@ -175,6 +187,38 @@ export function BluetoothSheet({
             </span>
           </button>
 
+          {/* Noise Gate Level */}
+          <div className="pt-3 border-t border-white/[0.08] space-y-2.5">
+            <div>
+              <div className="text-sm font-medium text-white">
+                Filtro de ruido y eco
+              </div>
+              <div className="text-xs text-[#8E96A4]">
+                Silencia el ruido ambiental cuando no estás hablando
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              {filterLevels.map((lvl) => {
+                const active = noiseFilterLevel === lvl.id;
+                return (
+                  <button
+                    key={lvl.id}
+                    type="button"
+                    onClick={() => onSelectNoiseFilter(lvl.id)}
+                    className={`min-h-[44px] rounded-xl text-xs font-semibold transition-colors border ${
+                      active
+                        ? 'bg-[#F94F3B]/15 border-[#F94F3B] text-white'
+                        : 'bg-[#090A0C] border-white/[0.08] text-[#9CA3AF] hover:text-white'
+                    }`}
+                  >
+                    {lvl.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <button
             type="button"
             role="switch"
@@ -205,7 +249,7 @@ export function BluetoothSheet({
         </div>
 
         <p className="text-xs text-[#8E96A4] leading-relaxed pt-2 border-t border-white/[0.06]">
-          Para conectarlo: empareja primero tu bocina en el Bluetooth de tu celular y luego enciende el micrófono en la pantalla principal.
+          Consejo: si estás muy cerca del altavoz Bluetooth y notas eco, usa el modo &laquo;Pulsar para hablar&raquo; o sube el filtro a &laquo;Fuerte&raquo;.
         </p>
       </div>
     </div>

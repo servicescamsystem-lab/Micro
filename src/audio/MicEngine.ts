@@ -55,6 +55,60 @@ function matchesKeywords(label: string, keywords: string[]): boolean {
   return keywords.some((kw) => lower.includes(kw));
 }
 
+const NOISE_GATE_WORKLET_CODE = `
+class NoiseGateProcessor extends AudioWorkletProcessor {
+  static get parameterDescriptors() {
+    return [
+      { name: 'thresholdDb', defaultValue: -35, minValue: -70, maxValue: -10 },
+      { name: 'enabled', defaultValue: 1, minValue: 0, maxValue: 1 }
+    ];
+  }
+  constructor() {
+    super();
+    this.envelope = 0;
+    this.gain = 0;
+  }
+  process(inputs, outputs, parameters) {
+    const input = inputs[0];
+    const output = outputs[0];
+    if (!input || !input[0] || !output || !output[0]) return true;
+    const inCh = input[0];
+    const thresholdDb = parameters.thresholdDb[0];
+    const enabled = parameters.enabled[0] >= 0.5;
+    if (!enabled) {
+      for (let ch = 0; ch < output.length; ch++) {
+        const src = input[Math.min(ch, input.length - 1)];
+        output[ch].set(src);
+      }
+      return true;
+    }
+    const thresholdLin = Math.pow(10, thresholdDb / 20);
+    const envAttack = Math.exp(-1 / (0.004 * sampleRate));
+    const envRelease = Math.exp(-1 / (0.075 * sampleRate));
+    const gateAttack = Math.exp(-1 / (0.005 * sampleRate));
+    const gateRelease = Math.exp(-1 / (0.12 * sampleRate));
+
+    for (let i = 0; i < inCh.length; i++) {
+      const abs = Math.abs(inCh[i]);
+      if (abs > this.envelope) {
+        this.envelope = envAttack * this.envelope + (1 - envAttack) * abs;
+      } else {
+        this.envelope = envRelease * this.envelope + (1 - envRelease) * abs;
+      }
+      const target = this.envelope >= thresholdLin ? 1.0 : 0.0;
+      const coeff = target > this.gain ? gateAttack : gateRelease;
+      this.gain = coeff * this.gain + (1 - coeff) * target;
+      for (let ch = 0; ch < output.length; ch++) {
+        const src = input[Math.min(ch, input.length - 1)];
+        output[ch][i] = src[i] * this.gain;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('noise-gate-processor', NoiseGateProcessor);
+`;
+
 export class MicEngine {
   private ctx: AudioContextWithSink | null = null;
   private stream: MediaStream | null = null;
@@ -62,9 +116,11 @@ export class MicEngine {
 
   private inputGain: GainNode | null = null;
   private highpass: BiquadFilterNode | null = null;
+  private lowpass: BiquadFilterNode | null = null;
   private bassFilter: BiquadFilterNode | null = null;
   private midFilter: BiquadFilterNode | null = null;
   private trebleFilter: BiquadFilterNode | null = null;
+  private noiseGateNode: AudioWorkletNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
 
   private delayNode: DelayNode | null = null;
@@ -237,10 +293,32 @@ export class MicEngine {
     const source = ctx.createMediaStreamSource(stream);
     const inputGain = ctx.createGain();
     const highpass = ctx.createBiquadFilter();
+    const lowpass = ctx.createBiquadFilter();
     const bass = ctx.createBiquadFilter();
     const mid = ctx.createBiquadFilter();
     const treble = ctx.createBiquadFilter();
     const compressor = ctx.createDynamicsCompressor();
+
+    let noiseGateNode: AudioWorkletNode | null = null;
+    if (ctx.audioWorklet) {
+      let blobUrl = '';
+      try {
+        const blob = new Blob([NOISE_GATE_WORKLET_CODE], {
+          type: 'application/javascript',
+        });
+        blobUrl = URL.createObjectURL(blob);
+        await ctx.audioWorklet.addModule(blobUrl);
+        noiseGateNode = new AudioWorkletNode(ctx, 'noise-gate-processor', {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          outputChannelCount: [1],
+        });
+      } catch {
+        noiseGateNode = null;
+      } finally {
+        if (blobUrl) URL.revokeObjectURL(blobUrl);
+      }
+    }
 
     const delayNode = ctx.createDelay(1.0);
     const echoFeedback = ctx.createGain();
@@ -252,6 +330,9 @@ export class MicEngine {
 
     highpass.type = 'highpass';
     highpass.Q.value = 0.707;
+
+    lowpass.type = 'lowpass';
+    lowpass.Q.value = 0.707;
 
     bass.type = 'lowshelf';
     bass.frequency.value = 120;
@@ -271,10 +352,17 @@ export class MicEngine {
     analyser.fftSize = 256;
     analyser.smoothingTimeConstant = 0.7;
 
-    // Connect main voice chain
-    source.connect(inputGain);
-    inputGain.connect(highpass);
-    highpass.connect(bass);
+    // Connect main voice chain:
+    // source -> highpass (150Hz) -> lowpass (5800Hz) -> noiseGate -> inputGain -> EQ -> compressor
+    source.connect(highpass);
+    highpass.connect(lowpass);
+    if (noiseGateNode) {
+      lowpass.connect(noiseGateNode);
+      noiseGateNode.connect(inputGain);
+    } else {
+      lowpass.connect(inputGain);
+    }
+    inputGain.connect(bass);
     bass.connect(mid);
     mid.connect(treble);
     treble.connect(compressor);
@@ -295,9 +383,11 @@ export class MicEngine {
     this.source = source;
     this.inputGain = inputGain;
     this.highpass = highpass;
+    this.lowpass = lowpass;
     this.bassFilter = bass;
     this.midFilter = mid;
     this.trebleFilter = treble;
+    this.noiseGateNode = noiseGateNode;
     this.compressor = compressor;
     this.delayNode = delayNode;
     this.echoFeedback = echoFeedback;
@@ -458,10 +548,27 @@ export class MicEngine {
     }
     if (this.highpass) {
       this.highpass.frequency.setTargetAtTime(
-        settings.highpassEnabled ? 95 : 10,
+        settings.highpassEnabled ? 150 : 10,
         now,
         0.02
       );
+    }
+    if (this.lowpass) {
+      this.lowpass.frequency.setTargetAtTime(
+        settings.lowpassEnabled ? 5800 : 20000,
+        now,
+        0.02
+      );
+    }
+    if (this.noiseGateNode) {
+      const threshParam = this.noiseGateNode.parameters.get('thresholdDb');
+      const enabledParam = this.noiseGateNode.parameters.get('enabled');
+      if (threshParam) {
+        threshParam.setTargetAtTime(settings.noiseGateThresholdDb, now, 0.02);
+      }
+      if (enabledParam) {
+        enabledParam.setTargetAtTime(settings.noiseGateEnabled ? 1 : 0, now, 0.01);
+      }
     }
     if (this.bassFilter) {
       this.bassFilter.gain.setTargetAtTime(settings.bassDb, now, 0.02);
@@ -474,11 +581,11 @@ export class MicEngine {
     }
     if (this.compressor) {
       if (settings.compressorEnabled) {
-        this.compressor.threshold.setTargetAtTime(-16, now, 0.02);
-        this.compressor.knee.setTargetAtTime(14, now, 0.02);
-        this.compressor.ratio.setTargetAtTime(6, now, 0.02);
-        this.compressor.attack.setTargetAtTime(0.004, now, 0.02);
-        this.compressor.release.setTargetAtTime(0.18, now, 0.02);
+        this.compressor.threshold.setTargetAtTime(-12, now, 0.02);
+        this.compressor.knee.setTargetAtTime(10, now, 0.02);
+        this.compressor.ratio.setTargetAtTime(8, now, 0.02);
+        this.compressor.attack.setTargetAtTime(0.003, now, 0.02);
+        this.compressor.release.setTargetAtTime(0.15, now, 0.02);
       } else {
         this.compressor.threshold.setTargetAtTime(0, now, 0.02);
         this.compressor.ratio.setTargetAtTime(1, now, 0.02);
@@ -641,9 +748,11 @@ export class MicEngine {
 
     this.inputGain = null;
     this.highpass = null;
+    this.lowpass = null;
     this.bassFilter = null;
     this.midFilter = null;
     this.trebleFilter = null;
+    this.noiseGateNode = null;
     this.compressor = null;
     this.delayNode = null;
     this.echoFeedback = null;

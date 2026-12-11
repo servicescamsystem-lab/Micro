@@ -1,20 +1,29 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Bluetooth, SlidersHorizontal, Volume2 } from 'lucide-react';
+import { AlertCircle, Bluetooth, Power, SlidersHorizontal, Volume2 } from 'lucide-react';
 import { MicEngine } from './audio/MicEngine';
 import {
   AudioDeviceOption,
   AudioProcessingSettings,
   DEFAULT_SETTINGS,
   LiveMeterData,
+  TriggerMode,
 } from './audio/types';
-import { BluetoothSheet } from './components/BluetoothSheet';
+import { BluetoothSheet, NoiseFilterLevel } from './components/BluetoothSheet';
 import { MicButton } from './components/MicButton';
 
-const STORAGE_KEY = 'vozlive_simple_v2';
+const STORAGE_KEY = 'vozlive_simple_v3';
+
+const FILTER_THRESHOLD_MAP: Record<NoiseFilterLevel, number> = {
+  low: -43,
+  medium: -34,
+  high: -26,
+};
 
 interface StoredConfig {
   gain: number;
+  mode: TriggerMode;
   bluetoothA2dpMode: boolean;
+  noiseFilterLevel: NoiseFilterLevel;
   selectedInputId: string;
   selectedOutputId: string;
 }
@@ -24,26 +33,36 @@ function loadConfig(): StoredConfig {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) {
       return {
-        gain: 1.15,
+        gain: 0.85,
+        mode: 'continuous',
         bluetoothA2dpMode: true,
+        noiseFilterLevel: 'medium',
         selectedInputId: 'default',
         selectedOutputId: 'default',
       };
     }
     const parsed = JSON.parse(raw) as Partial<StoredConfig>;
     return {
-      gain: typeof parsed.gain === 'number' ? parsed.gain : 1.15,
+      gain: typeof parsed.gain === 'number' ? parsed.gain : 0.85,
+      mode: parsed.mode === 'ptt' ? 'ptt' : 'continuous',
       bluetoothA2dpMode:
         typeof parsed.bluetoothA2dpMode === 'boolean'
           ? parsed.bluetoothA2dpMode
           : true,
+      noiseFilterLevel:
+        parsed.noiseFilterLevel === 'low' ||
+        parsed.noiseFilterLevel === 'high'
+          ? parsed.noiseFilterLevel
+          : 'medium',
       selectedInputId: parsed.selectedInputId || 'default',
       selectedOutputId: parsed.selectedOutputId || 'default',
     };
   } catch {
     return {
-      gain: 1.15,
+      gain: 0.85,
+      mode: 'continuous',
       bluetoothA2dpMode: true,
+      noiseFilterLevel: 'medium',
       selectedInputId: 'default',
       selectedOutputId: 'default',
     };
@@ -59,8 +78,12 @@ export default function App() {
   }
 
   const [gain, setGain] = useState(initial.gain);
+  const [mode, setMode] = useState<TriggerMode>(initial.mode);
   const [bluetoothA2dpMode, setBluetoothA2dpMode] = useState(
     initial.bluetoothA2dpMode
+  );
+  const [noiseFilterLevel, setNoiseFilterLevel] = useState<NoiseFilterLevel>(
+    initial.noiseFilterLevel
   );
   const [selectedInputId, setSelectedInputId] = useState(initial.selectedInputId);
   const [selectedOutputId, setSelectedOutputId] = useState(initial.selectedOutputId);
@@ -71,26 +94,29 @@ export default function App() {
   const [permissionGranted, setPermissionGranted] = useState(false);
 
   const [isActive, setIsActive] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
+  const [isPttPressed, setIsPttPressed] = useState(false);
   const [isTestingTone, setIsTestingTone] = useState(false);
   const [isSheetOpen, setIsSheetOpen] = useState(false);
 
   const [meter, setMeter] = useState<LiveMeterData | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // When bluetoothA2dpMode is ON, disable WebRTC echoCancellation/noiseSuppression/autoGainControl
-  // so mobile OS (Android/iOS) keeps A2DP Bluetooth speaker active instead of falling back to phone earpiece.
   const audioSettings: AudioProcessingSettings = useMemo(
     () => ({
       ...DEFAULT_SETTINGS,
       gain,
       highpassEnabled: true,
+      lowpassEnabled: true,
       compressorEnabled: true,
+      noiseGateEnabled: true,
+      noiseGateThresholdDb: FILTER_THRESHOLD_MAP[noiseFilterLevel],
       echoCancellation: !bluetoothA2dpMode,
       noiseSuppression: !bluetoothA2dpMode,
       autoGainControl: !bluetoothA2dpMode,
     }),
-    [gain, bluetoothA2dpMode]
+    [gain, noiseFilterLevel, bluetoothA2dpMode]
   );
 
   useEffect(() => {
@@ -99,7 +125,9 @@ export default function App() {
         STORAGE_KEY,
         JSON.stringify({
           gain,
+          mode,
           bluetoothA2dpMode,
+          noiseFilterLevel,
           selectedInputId,
           selectedOutputId,
         })
@@ -107,7 +135,14 @@ export default function App() {
     } catch {
       // Ignore storage errors
     }
-  }, [gain, bluetoothA2dpMode, selectedInputId, selectedOutputId]);
+  }, [
+    gain,
+    mode,
+    bluetoothA2dpMode,
+    noiseFilterLevel,
+    selectedInputId,
+    selectedOutputId,
+  ]);
 
   const refreshDevices = useCallback(async () => {
     const engine = engineRef.current;
@@ -167,7 +202,8 @@ export default function App() {
     async (
       overrideInputId?: string,
       overrideOutputId?: string,
-      overrideSettings?: AudioProcessingSettings
+      overrideSettings?: AudioProcessingSettings,
+      startMuted?: boolean
     ) => {
       const engine = engineRef.current;
       if (!engine) return;
@@ -176,19 +212,23 @@ export default function App() {
       setIsStarting(true);
 
       try {
+        const shouldStartMuted = startMuted ?? mode === 'ptt';
         await engine.start({
           inputDeviceId: overrideInputId ?? selectedInputId,
           outputDeviceId: overrideOutputId ?? selectedOutputId,
           settings: overrideSettings ?? audioSettings,
-          startMuted: false,
+          startMuted: shouldStartMuted,
           onMeter: (data) => setMeter(data),
           onError: (msg) => {
             setErrorMsg(msg);
             setIsActive(false);
+            setIsMuted(false);
+            setIsPttPressed(false);
             setMeter(null);
           },
         });
         setIsActive(true);
+        setIsMuted(shouldStartMuted);
         setPermissionGranted(true);
         await refreshDevices();
       } catch (err) {
@@ -200,24 +240,58 @@ export default function App() {
         setIsStarting(false);
       }
     },
-    [selectedInputId, selectedOutputId, audioSettings, refreshDevices]
+    [selectedInputId, selectedOutputId, audioSettings, mode, refreshDevices]
   );
+
+  const stopMic = useCallback(async () => {
+    await engineRef.current?.stop();
+    setIsActive(false);
+    setIsMuted(false);
+    setIsPttPressed(false);
+    setMeter(null);
+  }, []);
 
   const handleToggleMic = async () => {
     if (isStarting) return;
     if (isActive) {
-      await engineRef.current?.stop();
-      setIsActive(false);
-      setMeter(null);
+      await stopMic();
     } else {
-      await startMic();
+      await startMic(selectedInputId, selectedOutputId, audioSettings, false);
+    }
+  };
+
+  const handlePttStart = async () => {
+    if (isStarting) return;
+    if (!isActive) {
+      await startMic(selectedInputId, selectedOutputId, audioSettings, true);
+      return;
+    }
+    setIsPttPressed(true);
+    setIsMuted(false);
+    engineRef.current?.setMuted(false);
+  };
+
+  const handlePttEnd = () => {
+    if (!isActive || mode !== 'ptt') return;
+    setIsPttPressed(false);
+    setIsMuted(true);
+    engineRef.current?.setMuted(true);
+  };
+
+  const handleSwitchMode = (nextMode: TriggerMode) => {
+    setMode(nextMode);
+    if (isActive) {
+      const nextMuted = nextMode === 'ptt';
+      setIsMuted(nextMuted);
+      setIsPttPressed(false);
+      engineRef.current?.setMuted(nextMuted);
     }
   };
 
   const handleSelectInput = async (deviceId: string) => {
     setSelectedInputId(deviceId);
     if (isActive) {
-      await startMic(deviceId, selectedOutputId);
+      await startMic(deviceId, selectedOutputId, audioSettings, isMuted);
     }
   };
 
@@ -237,15 +311,12 @@ export default function App() {
     setBluetoothA2dpMode(next);
     if (isActive) {
       const nextSettings: AudioProcessingSettings = {
-        ...DEFAULT_SETTINGS,
-        gain,
-        highpassEnabled: true,
-        compressorEnabled: true,
+        ...audioSettings,
         echoCancellation: !next,
         noiseSuppression: !next,
         autoGainControl: !next,
       };
-      void startMic(selectedInputId, selectedOutputId, nextSettings);
+      void startMic(selectedInputId, selectedOutputId, nextSettings, isMuted);
     }
   };
 
@@ -291,6 +362,16 @@ export default function App() {
     );
   }, [outputs, selectedOutputId]);
 
+  const headline = isActive
+    ? mode === 'ptt'
+      ? isPttPressed
+        ? 'Hablando al altavoz'
+        : 'Mantén pulsado para hablar'
+      : 'Micrófono en vivo'
+    : mode === 'ptt'
+    ? 'Toca para activar'
+    : 'Toca para encender';
+
   return (
     <div className="min-h-[100dvh] bg-black text-[#F4F5F7] flex flex-col justify-between">
       {/* Minimal Header */}
@@ -311,7 +392,7 @@ export default function App() {
       </header>
 
       {/* Main Centered Microphone Stage */}
-      <main className="flex-1 w-full max-w-md mx-auto px-6 py-4 flex flex-col items-center justify-center gap-7">
+      <main className="flex-1 w-full max-w-md mx-auto px-6 py-3 flex flex-col items-center justify-center gap-5">
         {errorMsg && (
           <div
             role="alert"
@@ -331,24 +412,66 @@ export default function App() {
 
         <div className="text-center space-y-1">
           <h1 className="font-display text-xl sm:text-2xl font-semibold text-white">
-            {isActive ? 'Micrófono en vivo' : 'Toca para encender'}
+            {headline}
           </h1>
           <p className="text-xs text-[#8E96A4] truncate max-w-[280px] mx-auto">
             {outputLabel}
           </p>
         </div>
 
+        {/* Simple Continuous vs Push-to-Talk Mode Switch */}
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#121418] border border-white/[0.07] w-full max-w-[280px]">
+          <button
+            type="button"
+            onClick={() => handleSwitchMode('continuous')}
+            className={`min-h-[40px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              mode === 'continuous'
+                ? 'bg-[#23262E] text-white'
+                : 'text-[#8E96A4] hover:text-white'
+            }`}
+          >
+            Continuo
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSwitchMode('ptt')}
+            className={`min-h-[40px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              mode === 'ptt'
+                ? 'bg-[#23262E] text-white'
+                : 'text-[#8E96A4] hover:text-white'
+            }`}
+          >
+            Pulsar para hablar
+          </button>
+        </div>
+
         <MicButton
+          mode={mode}
           isActive={isActive}
+          isMuted={isMuted}
           isStarting={isStarting}
+          isPttPressed={isPttPressed}
           voiceLevel={meter?.normalizedLevel ?? 0}
           isClipping={Boolean(meter?.isClipping)}
           onToggle={handleToggleMic}
+          onPttStart={handlePttStart}
+          onPttEnd={handlePttEnd}
         />
 
-        {isActive && meter?.isClipping && (
+        {mode === 'ptt' && isActive && (
+          <button
+            type="button"
+            onClick={stopMic}
+            className="min-h-[40px] px-4 rounded-xl bg-[#14161B] hover:bg-[#1E2128] border border-white/[0.08] text-xs font-medium text-[#9CA3AF] hover:text-white transition-colors flex items-center gap-1.5"
+          >
+            <Power className="w-3.5 h-3.5" />
+            <span>Apagar micrófono</span>
+          </button>
+        )}
+
+        {isActive && !isMuted && meter?.isClipping && (
           <p className="text-xs font-medium text-[#F59E0B] text-center">
-            Señal muy alta — baja un poco el volumen o aléjate del altavoz
+            Señal muy alta — baja el volumen o aléjate del altavoz
           </p>
         )}
       </main>
@@ -368,7 +491,7 @@ export default function App() {
             id="simple-volume"
             type="range"
             min={0}
-            max={2.5}
+            max={2.0}
             step={0.05}
             value={gain}
             onChange={(e) => setGain(parseFloat(e.target.value))}
@@ -396,7 +519,7 @@ export default function App() {
             onClick={() => setIsSheetOpen(true)}
             className="min-h-[44px] px-3 text-xs font-medium text-[#9CA3AF] hover:text-white transition-colors whitespace-nowrap"
           >
-            Cambiar dispositivo
+            Filtro y dispositivos
           </button>
         </div>
       </footer>
@@ -411,10 +534,12 @@ export default function App() {
         supportsOutputSelection={supportsOutputSelection}
         permissionGranted={permissionGranted}
         bluetoothA2dpMode={bluetoothA2dpMode}
+        noiseFilterLevel={noiseFilterLevel}
         isTestingTone={isTestingTone}
         onSelectInput={handleSelectInput}
         onSelectOutput={handleSelectOutput}
         onToggleBluetoothA2dpMode={handleToggleBluetoothA2dpMode}
+        onSelectNoiseFilter={setNoiseFilterLevel}
         onRefreshDevices={refreshDevices}
         onRequestPermission={handleRequestPermission}
         onPlayTestTone={handlePlayTestTone}

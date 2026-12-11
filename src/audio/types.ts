@@ -11,13 +11,16 @@ export interface AudioDeviceOption {
 }
 
 export interface AudioProcessingSettings {
-  gain: number; // 0 to 2.5 (1.0 = 100%)
+  gain: number; // 0 to 2.0 (0.85 default)
   bassDb: number; // -12 to +12
   midDb: number; // -12 to +12
   trebleDb: number; // -12 to +12
   echoAmount: number; // 0 to 0.55
   highpassEnabled: boolean;
+  lowpassEnabled: boolean;
   compressorEnabled: boolean;
+  noiseGateEnabled: boolean;
+  noiseGateThresholdDb: number; // -48 to -22
   echoCancellation: boolean;
   noiseSuppression: boolean;
   autoGainControl: boolean;
@@ -46,16 +49,19 @@ export const VOICE_PRESETS: VoicePreset[] = [
     name: 'Voz clara',
     subtitle: 'Ideal para hablar cerca de un altavoz',
     settings: {
-      gain: 1.15,
+      gain: 0.85,
       bassDb: -2,
-      midDb: 3,
-      trebleDb: 4,
+      midDb: 2,
+      trebleDb: 1,
       echoAmount: 0,
       highpassEnabled: true,
+      lowpassEnabled: true,
       compressorEnabled: true,
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
+      noiseGateEnabled: true,
+      noiseGateThresholdDb: -35,
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
     },
   },
   {
@@ -63,16 +69,19 @@ export const VOICE_PRESETS: VoicePreset[] = [
     name: 'Anuncio',
     subtitle: 'Mayor proyección y alcance vocal',
     settings: {
-      gain: 1.55,
+      gain: 1.25,
       bassDb: -5,
-      midDb: 6,
-      trebleDb: 3,
+      midDb: 5,
+      trebleDb: 2,
       echoAmount: 0,
       highpassEnabled: true,
+      lowpassEnabled: true,
       compressorEnabled: true,
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
+      noiseGateEnabled: true,
+      noiseGateThresholdDb: -32,
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
     },
   },
   {
@@ -80,13 +89,16 @@ export const VOICE_PRESETS: VoicePreset[] = [
     name: 'Karaoke',
     subtitle: 'Cuerpo cálido con eco de sala',
     settings: {
-      gain: 1.25,
-      bassDb: 3,
+      gain: 1.0,
+      bassDb: 2,
       midDb: 1,
-      trebleDb: 3,
-      echoAmount: 0.28,
+      trebleDb: 2,
+      echoAmount: 0.24,
       highpassEnabled: true,
+      lowpassEnabled: true,
       compressorEnabled: true,
+      noiseGateEnabled: true,
+      noiseGateThresholdDb: -38,
       echoCancellation: false,
       noiseSuppression: false,
       autoGainControl: false,
@@ -97,28 +109,34 @@ export const VOICE_PRESETS: VoicePreset[] = [
     name: 'Natural',
     subtitle: 'Sin ecualización ni efectos',
     settings: {
-      gain: 1.0,
+      gain: 0.85,
       bassDb: 0,
       midDb: 0,
       trebleDb: 0,
       echoAmount: 0,
       highpassEnabled: false,
+      lowpassEnabled: false,
       compressorEnabled: false,
-      echoCancellation: true,
-      noiseSuppression: true,
+      noiseGateEnabled: false,
+      noiseGateThresholdDb: -42,
+      echoCancellation: false,
+      noiseSuppression: false,
       autoGainControl: false,
     },
   },
 ];
 
 export const DEFAULT_SETTINGS: AudioProcessingSettings = {
-  gain: 1.15,
-  bassDb: 0,
+  gain: 0.85,
+  bassDb: -1,
   midDb: 2,
-  trebleDb: 2,
+  trebleDb: 0,
   echoAmount: 0,
   highpassEnabled: true,
+  lowpassEnabled: true,
   compressorEnabled: true,
+  noiseGateEnabled: true,
+  noiseGateThresholdDb: -35,
   echoCancellation: false,
   noiseSuppression: false,
   autoGainControl: false,

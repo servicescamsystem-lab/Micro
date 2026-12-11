@@ -1,24 +1,47 @@
 interface MicButtonProps {
+  mode: 'continuous' | 'ptt';
   isActive: boolean;
+  isMuted: boolean;
   isStarting: boolean;
+  isPttPressed: boolean;
   voiceLevel: number; // 0 to 1
   isClipping: boolean;
   onToggle: () => void;
+  onPttStart: () => void;
+  onPttEnd: () => void;
 }
 
 export function MicButton({
+  mode,
   isActive,
+  isMuted,
   isStarting,
+  isPttPressed,
   voiceLevel,
   isClipping,
   onToggle,
+  onPttStart,
+  onPttEnd,
 }: MicButtonProps) {
-  const ringScale = isActive ? 1 + voiceLevel * 0.22 : 1;
-  const ringOpacity = isActive ? 0.18 + voiceLevel * 0.45 : 0;
+  const isTransmitting = isActive && !isMuted;
+  const ringScale = isTransmitting ? 1 + voiceLevel * 0.22 : 1;
+  const ringOpacity = isTransmitting ? 0.18 + voiceLevel * 0.45 : 0;
+
+  const statusLabel = isStarting
+    ? 'Iniciando...'
+    : mode === 'ptt'
+    ? !isActive
+      ? 'Activar'
+      : isPttPressed
+      ? 'Hablando'
+      : 'Mantén pulsado'
+    : isActive
+    ? 'Encendido'
+    : 'Apagado';
 
   return (
     <div className="relative flex flex-col items-center justify-center select-none">
-      {/* Real-time voice reactive halo (only visible when streaming voice) */}
+      {/* Real-time voice reactive halo (only visible when transmitting voice) */}
       <div
         aria-hidden="true"
         style={{
@@ -33,20 +56,31 @@ export function MicButton({
       {/* Sculpted Microphone Power Button */}
       <button
         type="button"
-        onClick={onToggle}
+        onClick={mode === 'continuous' ? onToggle : undefined}
+        onPointerDown={mode === 'ptt' ? onPttStart : undefined}
+        onPointerUp={mode === 'ptt' ? onPttEnd : undefined}
+        onPointerLeave={mode === 'ptt' ? onPttEnd : undefined}
+        onPointerCancel={mode === 'ptt' ? onPttEnd : undefined}
+        onContextMenu={(e) => e.preventDefault()}
         disabled={isStarting}
-        aria-pressed={isActive}
-        aria-label={isActive ? 'Apagar micrófono' : 'Encender micrófono'}
-        className={`group relative w-52 h-72 sm:w-56 sm:h-80 rounded-[112px] flex flex-col items-center justify-between py-7 px-6 transition-all duration-200 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F94F3B] focus-visible:ring-offset-4 focus-visible:ring-offset-black ${
-          isActive
-            ? 'bg-gradient-to-b from-[#23262E] via-[#17191F] to-[#111318] border border-[#F94F3B]/60 shadow-[0_0_50px_rgba(249,79,59,0.22),inset_0_1px_1px_rgba(255,255,255,0.14)]'
+        aria-pressed={isTransmitting}
+        aria-label={
+          mode === 'ptt'
+            ? 'Mantén pulsado para hablar'
+            : isActive
+            ? 'Apagar micrófono'
+            : 'Encender micrófono'
+        }
+        className={`group relative w-52 h-72 sm:w-56 sm:h-80 rounded-[112px] flex flex-col items-center justify-between py-7 px-6 touch-none select-none transition-all duration-200 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F94F3B] focus-visible:ring-offset-4 focus-visible:ring-offset-black ${
+          isTransmitting
+            ? 'bg-gradient-to-b from-[#23262E] via-[#17191F] to-[#111318] border border-[#F94F3B]/65 shadow-[0_0_50px_rgba(249,79,59,0.22),inset_0_1px_1px_rgba(255,255,255,0.14)]'
             : 'bg-gradient-to-b from-[#191B20] via-[#121317] to-[#0B0C0F] border border-white/[0.1] shadow-[0_20px_50px_rgba(0,0,0,0.85),inset_0_1px_1px_rgba(255,255,255,0.08)] hover:border-white/20'
         }`}
       >
         {/* Top Microphone Grille Capsule */}
         <div
           className={`relative w-28 h-32 sm:w-32 sm:h-36 rounded-full overflow-hidden border transition-colors duration-200 flex items-center justify-center ${
-            isActive
+            isTransmitting
               ? 'border-[#F94F3B]/50 bg-[#1B1517]'
               : 'border-white/[0.1] bg-[#14161A]'
           }`}
@@ -68,8 +102,8 @@ export function MicButton({
                   cx="5"
                   cy="5"
                   r="1.9"
-                  fill={isActive ? '#F94F3B' : '#4B5563'}
-                  fillOpacity={isActive ? '0.45' : '0.45'}
+                  fill={isTransmitting ? '#F94F3B' : '#4B5563'}
+                  fillOpacity="0.45"
                 />
               </pattern>
               <radialGradient id="grille-shine" cx="35%" cy="28%" r="65%">
@@ -87,8 +121,8 @@ export function MicButton({
               y="66"
               width="120"
               height="8"
-              fill={isActive ? '#F94F3B' : '#2C303A'}
-              fillOpacity={isActive ? '0.65' : '0.85'}
+              fill={isTransmitting ? '#F94F3B' : '#2C303A'}
+              fillOpacity={isTransmitting ? '0.65' : '0.85'}
             />
           </svg>
         </div>
@@ -97,7 +131,7 @@ export function MicButton({
         <div
           aria-hidden="true"
           className={`w-24 h-1.5 rounded-full transition-colors duration-200 ${
-            isActive ? 'bg-[#F94F3B]' : 'bg-white/[0.12]'
+            isTransmitting ? 'bg-[#F94F3B]' : 'bg-white/[0.12]'
           }`}
         />
 
@@ -105,7 +139,7 @@ export function MicButton({
         <div className="flex flex-col items-center gap-2">
           <div
             className={`w-14 h-14 rounded-full flex items-center justify-center border transition-all duration-200 ${
-              isActive
+              isTransmitting
                 ? 'bg-[#F94F3B] border-[#FF7B6B] text-white shadow-[0_0_24px_rgba(249,79,59,0.65)]'
                 : 'bg-[#1D2027] border-white/[0.12] text-[#9CA3AF] group-hover:text-white group-hover:border-white/25'
             }`}
@@ -127,10 +161,10 @@ export function MicButton({
           </div>
           <span
             className={`text-xs font-medium tracking-wide ${
-              isActive ? 'text-white' : 'text-[#8E96A4]'
+              isTransmitting ? 'text-white' : 'text-[#8E96A4]'
             }`}
           >
-            {isStarting ? 'Iniciando...' : isActive ? 'Encendido' : 'Apagado'}
+            {statusLabel}
           </span>
         </div>
       </button>
