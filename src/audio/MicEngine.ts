@@ -150,21 +150,57 @@ export class MicEngine {
       );
     }
 
-    const audioConstraints: MediaTrackConstraints = {
+    // Explicitly avoid Chrome/Android communication-mode constraints when disabled
+    // so Bluetooth A2DP speakers stay active instead of falling back to the phone earpiece.
+    const rawConstraints = {
       echoCancellation: options.settings.echoCancellation,
       noiseSuppression: options.settings.noiseSuppression,
       autoGainControl: options.settings.autoGainControl,
       channelCount: 1,
-    };
+      ...(options.settings.echoCancellation
+        ? {}
+        : {
+            googEchoCancellation: false,
+            googAutoGainControl: false,
+            googNoiseSuppression: false,
+            googHighpassFilter: false,
+          }),
+    } as MediaTrackConstraints;
 
-    if (options.inputDeviceId && options.inputDeviceId !== 'default') {
-      audioConstraints.deviceId = { exact: options.inputDeviceId };
+    let targetInputId = options.inputDeviceId;
+    if (!targetInputId || targetInputId === 'default') {
+      try {
+        const { inputs } = await this.enumerateDevices();
+        const phoneMic =
+          inputs.find(
+            (d) =>
+              d.deviceId !== 'default' &&
+              d.deviceId !== 'communications' &&
+              d.isLikelyBuiltIn &&
+              !d.isLikelyBluetooth
+          ) ||
+          inputs.find(
+            (d) =>
+              d.deviceId !== 'default' &&
+              d.deviceId !== 'communications' &&
+              !d.isLikelyBluetooth
+          );
+        if (phoneMic) {
+          targetInputId = phoneMic.deviceId;
+        }
+      } catch {
+        // Ignore pre-permission enumeration failure
+      }
+    }
+
+    if (targetInputId && targetInputId !== 'default') {
+      rawConstraints.deviceId = { ideal: targetInputId };
     }
 
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        audio: audioConstraints,
+        audio: rawConstraints,
         video: false,
       });
     } catch (err) {
@@ -175,7 +211,6 @@ export class MicEngine {
         );
       }
       if (error.name === 'OverconstrainedError' || error.name === 'NotFoundError') {
-        // Fallback to default device if specific deviceId disappeared
         stream = await navigator.mediaDevices.getUserMedia({
           audio: {
             echoCancellation: options.settings.echoCancellation,
@@ -359,10 +394,31 @@ export class MicEngine {
     }
     this.mediaDest = null;
 
+    // If default output is chosen, auto-detect any connected Bluetooth speaker sink
+    let resolvedOutputId = outputDeviceId;
+    if (!resolvedOutputId || resolvedOutputId === 'default') {
+      try {
+        const { outputs } = await this.enumerateDevices();
+        const btOutput = outputs.find(
+          (d) =>
+            d.deviceId !== 'default' &&
+            d.deviceId !== 'communications' &&
+            d.isLikelyBluetooth
+        );
+        if (btOutput) {
+          resolvedOutputId = btOutput.deviceId;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
     // Option 1: Direct AudioContext.setSinkId (Chrome 110+, Desktop/Android)
     if (typeof this.ctx.setSinkId === 'function') {
       try {
-        await this.ctx.setSinkId(outputDeviceId === 'default' ? '' : outputDeviceId);
+        await this.ctx.setSinkId(
+          !resolvedOutputId || resolvedOutputId === 'default' ? '' : resolvedOutputId
+        );
       } catch {
         // Ignore if device is unavailable, fall back to current OS output
       }
@@ -372,19 +428,24 @@ export class MicEngine {
 
     // Option 2: HTMLAudioElement.setSinkId fallback when specific sink requested
     const testEl = document.createElement('audio') as HTMLAudioElementWithSink;
-    if (outputDeviceId && outputDeviceId !== 'default' && typeof testEl.setSinkId === 'function') {
+    testEl.setAttribute('playsinline', 'true');
+    if (
+      resolvedOutputId &&
+      resolvedOutputId !== 'default' &&
+      typeof testEl.setSinkId === 'function'
+    ) {
       const dest = this.ctx.createMediaStreamDestination();
       this.analyser.connect(dest);
       testEl.srcObject = dest.stream;
       testEl.autoplay = true;
-      await testEl.setSinkId(outputDeviceId);
+      await testEl.setSinkId(resolvedOutputId);
       await testEl.play();
       this.mediaDest = dest;
       this.outputAudioEl = testEl;
       return;
     }
 
-    // Option 3: Standard OS routing (iOS Safari / default Android A2DP Bluetooth)
+    // Option 3: Standard OS media routing (A2DP Bluetooth when echoCancellation is false)
     this.analyser.connect(this.ctx.destination);
   }
 
@@ -445,9 +506,27 @@ export class MicEngine {
       await tempCtx.resume();
     }
 
-    if (outputDeviceId && outputDeviceId !== 'default' && typeof tempCtx.setSinkId === 'function') {
+    let resolvedOutputId = outputDeviceId;
+    if (!resolvedOutputId || resolvedOutputId === 'default') {
       try {
-        await tempCtx.setSinkId(outputDeviceId);
+        const { outputs } = await this.enumerateDevices();
+        const btOutput = outputs.find(
+          (d) =>
+            d.deviceId !== 'default' &&
+            d.deviceId !== 'communications' &&
+            d.isLikelyBluetooth
+        );
+        if (btOutput) {
+          resolvedOutputId = btOutput.deviceId;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    if (resolvedOutputId && resolvedOutputId !== 'default' && typeof tempCtx.setSinkId === 'function') {
+      try {
+        await tempCtx.setSinkId(resolvedOutputId);
       } catch {
         // fallback to default
       }
@@ -459,16 +538,17 @@ export class MicEngine {
 
     let audioEl: HTMLAudioElementWithSink | null = null;
     const testEl = document.createElement('audio') as HTMLAudioElementWithSink;
+    testEl.setAttribute('playsinline', 'true');
     if (
-      outputDeviceId &&
-      outputDeviceId !== 'default' &&
+      resolvedOutputId &&
+      resolvedOutputId !== 'default' &&
       typeof tempCtx.setSinkId !== 'function' &&
       typeof testEl.setSinkId === 'function'
     ) {
       const dest = tempCtx.createMediaStreamDestination();
       master.connect(dest);
       testEl.srcObject = dest.stream;
-      await testEl.setSinkId(outputDeviceId);
+      await testEl.setSinkId(resolvedOutputId);
       await testEl.play();
       audioEl = testEl;
     } else {

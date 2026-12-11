@@ -113,13 +113,13 @@ export const VOICE_PRESETS: VoicePreset[] = [
 
 export const DEFAULT_SETTINGS: AudioProcessingSettings = {
   gain: 1.15,
-  bassDb: -2,
-  midDb: 3,
-  trebleDb: 4,
+  bassDb: 0,
+  midDb: 2,
+  trebleDb: 2,
   echoAmount: 0,
   highpassEnabled: true,
   compressorEnabled: true,
-  echoCancellation: true,
-  noiseSuppression: true,
-  autoGainControl: true,
+  echoCancellation: false,
+  noiseSuppression: false,
+  autoGainControl: false,
 };

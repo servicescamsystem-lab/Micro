@@ -10,11 +10,11 @@ import {
 import { BluetoothSheet } from './components/BluetoothSheet';
 import { MicButton } from './components/MicButton';
 
-const STORAGE_KEY = 'vozlive_simple_v1';
+const STORAGE_KEY = 'vozlive_simple_v2';
 
 interface StoredConfig {
   gain: number;
-  antiFeedback: boolean;
+  bluetoothA2dpMode: boolean;
   selectedInputId: string;
   selectedOutputId: string;
 }
@@ -25,7 +25,7 @@ function loadConfig(): StoredConfig {
     if (!raw) {
       return {
         gain: 1.15,
-        antiFeedback: true,
+        bluetoothA2dpMode: true,
         selectedInputId: 'default',
         selectedOutputId: 'default',
       };
@@ -33,15 +33,17 @@ function loadConfig(): StoredConfig {
     const parsed = JSON.parse(raw) as Partial<StoredConfig>;
     return {
       gain: typeof parsed.gain === 'number' ? parsed.gain : 1.15,
-      antiFeedback:
-        typeof parsed.antiFeedback === 'boolean' ? parsed.antiFeedback : true,
+      bluetoothA2dpMode:
+        typeof parsed.bluetoothA2dpMode === 'boolean'
+          ? parsed.bluetoothA2dpMode
+          : true,
       selectedInputId: parsed.selectedInputId || 'default',
       selectedOutputId: parsed.selectedOutputId || 'default',
     };
   } catch {
     return {
       gain: 1.15,
-      antiFeedback: true,
+      bluetoothA2dpMode: true,
       selectedInputId: 'default',
       selectedOutputId: 'default',
     };
@@ -57,7 +59,9 @@ export default function App() {
   }
 
   const [gain, setGain] = useState(initial.gain);
-  const [antiFeedback, setAntiFeedback] = useState(initial.antiFeedback);
+  const [bluetoothA2dpMode, setBluetoothA2dpMode] = useState(
+    initial.bluetoothA2dpMode
+  );
   const [selectedInputId, setSelectedInputId] = useState(initial.selectedInputId);
   const [selectedOutputId, setSelectedOutputId] = useState(initial.selectedOutputId);
 
@@ -74,17 +78,19 @@ export default function App() {
   const [meter, setMeter] = useState<LiveMeterData | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  // When bluetoothA2dpMode is ON, disable WebRTC echoCancellation/noiseSuppression/autoGainControl
+  // so mobile OS (Android/iOS) keeps A2DP Bluetooth speaker active instead of falling back to phone earpiece.
   const audioSettings: AudioProcessingSettings = useMemo(
     () => ({
       ...DEFAULT_SETTINGS,
       gain,
-      highpassEnabled: antiFeedback,
-      compressorEnabled: antiFeedback,
-      echoCancellation: antiFeedback,
-      noiseSuppression: antiFeedback,
-      autoGainControl: antiFeedback,
+      highpassEnabled: true,
+      compressorEnabled: true,
+      echoCancellation: !bluetoothA2dpMode,
+      noiseSuppression: !bluetoothA2dpMode,
+      autoGainControl: !bluetoothA2dpMode,
     }),
-    [gain, antiFeedback]
+    [gain, bluetoothA2dpMode]
   );
 
   useEffect(() => {
@@ -93,7 +99,7 @@ export default function App() {
         STORAGE_KEY,
         JSON.stringify({
           gain,
-          antiFeedback,
+          bluetoothA2dpMode,
           selectedInputId,
           selectedOutputId,
         })
@@ -101,7 +107,7 @@ export default function App() {
     } catch {
       // Ignore storage errors
     }
-  }, [gain, antiFeedback, selectedInputId, selectedOutputId]);
+  }, [gain, bluetoothA2dpMode, selectedInputId, selectedOutputId]);
 
   const refreshDevices = useCallback(async () => {
     const engine = engineRef.current;
@@ -226,18 +232,18 @@ export default function App() {
     }
   };
 
-  const handleToggleAntiFeedback = () => {
-    const next = !antiFeedback;
-    setAntiFeedback(next);
+  const handleToggleBluetoothA2dpMode = () => {
+    const next = !bluetoothA2dpMode;
+    setBluetoothA2dpMode(next);
     if (isActive) {
       const nextSettings: AudioProcessingSettings = {
         ...DEFAULT_SETTINGS,
         gain,
-        highpassEnabled: next,
-        compressorEnabled: next,
-        echoCancellation: next,
-        noiseSuppression: next,
-        autoGainControl: next,
+        highpassEnabled: true,
+        compressorEnabled: true,
+        echoCancellation: !next,
+        noiseSuppression: !next,
+        autoGainControl: !next,
       };
       void startMic(selectedInputId, selectedOutputId, nextSettings);
     }
@@ -246,7 +252,13 @@ export default function App() {
   const handleRequestPermission = async () => {
     setErrorMsg(null);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
+      });
       stream.getTracks().forEach((t) => t.stop());
       setPermissionGranted(true);
       await refreshDevices();
@@ -269,7 +281,10 @@ export default function App() {
   };
 
   const outputLabel = useMemo(() => {
-    if (selectedOutputId === 'default') return 'Altavoz Bluetooth / sistema';
+    if (selectedOutputId === 'default') {
+      const detectedBt = outputs.find((d) => d.isLikelyBluetooth);
+      return detectedBt ? detectedBt.label : 'Altavoz Bluetooth / sistema';
+    }
     return (
       outputs.find((d) => d.deviceId === selectedOutputId)?.label ||
       'Altavoz seleccionado'
@@ -395,11 +410,11 @@ export default function App() {
         selectedOutputId={selectedOutputId}
         supportsOutputSelection={supportsOutputSelection}
         permissionGranted={permissionGranted}
-        antiFeedbackEnabled={antiFeedback}
+        bluetoothA2dpMode={bluetoothA2dpMode}
         isTestingTone={isTestingTone}
         onSelectInput={handleSelectInput}
         onSelectOutput={handleSelectOutput}
-        onToggleAntiFeedback={handleToggleAntiFeedback}
+        onToggleBluetoothA2dpMode={handleToggleBluetoothA2dpMode}
         onRefreshDevices={refreshDevices}
         onRequestPermission={handleRequestPermission}
         onPlayTestTone={handlePlayTestTone}

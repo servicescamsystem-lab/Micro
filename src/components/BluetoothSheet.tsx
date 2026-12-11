@@ -10,11 +10,11 @@ interface BluetoothSheetProps {
   selectedOutputId: string;
   supportsOutputSelection: boolean;
   permissionGranted: boolean;
-  antiFeedbackEnabled: boolean;
+  bluetoothA2dpMode: boolean;
   isTestingTone: boolean;
   onSelectInput: (deviceId: string) => void;
   onSelectOutput: (deviceId: string) => void;
-  onToggleAntiFeedback: () => void;
+  onToggleBluetoothA2dpMode: () => void;
   onRefreshDevices: () => void;
   onRequestPermission: () => void;
   onPlayTestTone: () => void;
@@ -29,11 +29,11 @@ export function BluetoothSheet({
   selectedOutputId,
   supportsOutputSelection,
   permissionGranted,
-  antiFeedbackEnabled,
+  bluetoothA2dpMode,
   isTestingTone,
   onSelectInput,
   onSelectOutput,
-  onToggleAntiFeedback,
+  onToggleBluetoothA2dpMode,
   onRefreshDevices,
   onRequestPermission,
   onPlayTestTone,
@@ -178,26 +178,26 @@ export function BluetoothSheet({
           <button
             type="button"
             role="switch"
-            aria-checked={antiFeedbackEnabled}
-            onClick={onToggleAntiFeedback}
+            aria-checked={bluetoothA2dpMode}
+            onClick={onToggleBluetoothA2dpMode}
             className="w-full min-h-[52px] flex items-center justify-between gap-4 pt-3 border-t border-white/[0.08] text-left"
           >
             <div>
               <div className="text-sm font-medium text-white">
-                Evitar eco y pitido
+                Priorizar altavoz Bluetooth (A2DP)
               </div>
               <div className="text-xs text-[#8E96A4]">
-                Reduce el acople cuando estás cerca del altavoz
+                Evita que el celular regrese el sonido a su bocina interna
               </div>
             </div>
             <div
               className={`relative shrink-0 w-12 h-7 rounded-full transition-colors ${
-                antiFeedbackEnabled ? 'bg-[#F94F3B]' : 'bg-[#262B35]'
+                bluetoothA2dpMode ? 'bg-[#10B981]' : 'bg-[#262B35]'
               }`}
             >
               <span
                 className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white transition-transform ${
-                  antiFeedbackEnabled ? 'translate-x-5' : 'translate-x-0'
+                  bluetoothA2dpMode ? 'translate-x-5' : 'translate-x-0'
                 }`}
               />
             </div>
