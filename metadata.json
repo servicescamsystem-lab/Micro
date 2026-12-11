@@ -1,0 +1,6 @@
+{
+  "name": "VozLive — Micrófono Bluetooth",
+  "description": "Convierte tu celular en un micrófono en tiempo real conectado a tu altavoz Bluetooth con ecualizador, control de acople y modos de voz.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
