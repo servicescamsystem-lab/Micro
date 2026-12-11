@@ -249,7 +249,7 @@ export function BluetoothSheet({
         </div>
 
         <p className="text-xs text-[#8E96A4] leading-relaxed pt-2 border-t border-white/[0.06]">
-          Consejo: si estás muy cerca del altavoz Bluetooth y notas eco, usa el modo &laquo;Pulsar para hablar&raquo; o sube el filtro a &laquo;Fuerte&raquo;.
+          Nota sobre el retraso: la app procesa tu voz sin demora (~5 ms), pero el protocolo Bluetooth estándar añade por hardware entre 120 y 200 ms. Si necesitas respuesta instantánea sin retraso alguno, conecta el altavoz por cable AUX.
         </p>
       </div>
     </div>

@@ -83,10 +83,10 @@ class NoiseGateProcessor extends AudioWorkletProcessor {
       return true;
     }
     const thresholdLin = Math.pow(10, thresholdDb / 20);
-    const envAttack = Math.exp(-1 / (0.004 * sampleRate));
-    const envRelease = Math.exp(-1 / (0.075 * sampleRate));
-    const gateAttack = Math.exp(-1 / (0.005 * sampleRate));
-    const gateRelease = Math.exp(-1 / (0.12 * sampleRate));
+    const envAttack = Math.exp(-1 / (0.003 * sampleRate));
+    const envRelease = Math.exp(-1 / (0.065 * sampleRate));
+    const gateAttack = Math.exp(-1 / (0.004 * sampleRate));
+    const gateRelease = Math.exp(-1 / (0.11 * sampleRate));
 
     for (let i = 0; i < inCh.length; i++) {
       const abs = Math.abs(inCh[i]);
@@ -114,23 +114,11 @@ export class MicEngine {
   private stream: MediaStream | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
 
-  private inputGain: GainNode | null = null;
   private highpass: BiquadFilterNode | null = null;
   private lowpass: BiquadFilterNode | null = null;
-  private bassFilter: BiquadFilterNode | null = null;
-  private midFilter: BiquadFilterNode | null = null;
-  private trebleFilter: BiquadFilterNode | null = null;
   private noiseGateNode: AudioWorkletNode | null = null;
-  private compressor: DynamicsCompressorNode | null = null;
-
-  private delayNode: DelayNode | null = null;
-  private echoFeedback: GainNode | null = null;
-  private echoTone: BiquadFilterNode | null = null;
-  private echoWetGain: GainNode | null = null;
-
   private masterGain: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
-  private mediaDest: MediaStreamAudioDestinationNode | null = null;
   private outputAudioEl: HTMLAudioElementWithSink | null = null;
 
   private rafId: number | null = null;
@@ -140,6 +128,7 @@ export class MicEngine {
 
   private isRunning = false;
   private isMuted = false;
+  private currentGain = 0.85;
 
   public async enumerateDevices(): Promise<{
     inputs: AudioDeviceOption[];
@@ -206,13 +195,13 @@ export class MicEngine {
       );
     }
 
-    // Explicitly avoid Chrome/Android communication-mode constraints when disabled
-    // so Bluetooth A2DP speakers stay active instead of falling back to the phone earpiece.
+    // Request lowest possible hardware capture latency while avoiding Android HFP mode
     const rawConstraints = {
       echoCancellation: options.settings.echoCancellation,
       noiseSuppression: options.settings.noiseSuppression,
       autoGainControl: options.settings.autoGainControl,
       channelCount: 1,
+      latency: { ideal: 0 },
       ...(options.settings.echoCancellation
         ? {}
         : {
@@ -282,25 +271,26 @@ export class MicEngine {
 
     this.stream = stream;
 
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    const ctx = new AudioCtx({ latencyHint: 'interactive' }) as AudioContextWithSink;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const ctx = new AudioCtx({ latencyHint: 0 }) as AudioContextWithSink;
     if (ctx.state === 'suspended') {
       await ctx.resume();
     }
     this.ctx = ctx;
 
-    // Build real-time audio graph
+    // Ultra-lean low-latency chain:
+    // source -> highpass (150Hz) -> lowpass (5800Hz) -> noiseGate -> masterGain -> analyser -> destination
+    // (No DynamicsCompressorNode lookahead delay and no DelayNode echo loop)
     const source = ctx.createMediaStreamSource(stream);
-    const inputGain = ctx.createGain();
     const highpass = ctx.createBiquadFilter();
     const lowpass = ctx.createBiquadFilter();
-    const bass = ctx.createBiquadFilter();
-    const mid = ctx.createBiquadFilter();
-    const treble = ctx.createBiquadFilter();
-    const compressor = ctx.createDynamicsCompressor();
+    const masterGain = ctx.createGain();
+    const analyser = ctx.createAnalyser();
 
     let noiseGateNode: AudioWorkletNode | null = null;
-    if (ctx.audioWorklet) {
+    if (ctx.audioWorklet && options.settings.noiseGateEnabled) {
       let blobUrl = '';
       try {
         const blob = new Blob([NOISE_GATE_WORKLET_CODE], {
@@ -320,92 +310,40 @@ export class MicEngine {
       }
     }
 
-    const delayNode = ctx.createDelay(1.0);
-    const echoFeedback = ctx.createGain();
-    const echoTone = ctx.createBiquadFilter();
-    const echoWetGain = ctx.createGain();
-
-    const masterGain = ctx.createGain();
-    const analyser = ctx.createAnalyser();
-
     highpass.type = 'highpass';
     highpass.Q.value = 0.707;
 
     lowpass.type = 'lowpass';
     lowpass.Q.value = 0.707;
 
-    bass.type = 'lowshelf';
-    bass.frequency.value = 120;
-
-    mid.type = 'peaking';
-    mid.frequency.value = 1200;
-    mid.Q.value = 1.0;
-
-    treble.type = 'highshelf';
-    treble.frequency.value = 4500;
-
-    delayNode.delayTime.value = 0.21;
-    echoFeedback.gain.value = 0.28;
-    echoTone.type = 'lowpass';
-    echoTone.frequency.value = 2400;
-
     analyser.fftSize = 256;
-    analyser.smoothingTimeConstant = 0.7;
+    analyser.smoothingTimeConstant = 0.65;
 
-    // Connect main voice chain:
-    // source -> highpass (150Hz) -> lowpass (5800Hz) -> noiseGate -> inputGain -> EQ -> compressor
     source.connect(highpass);
     highpass.connect(lowpass);
     if (noiseGateNode) {
       lowpass.connect(noiseGateNode);
-      noiseGateNode.connect(inputGain);
+      noiseGateNode.connect(masterGain);
     } else {
-      lowpass.connect(inputGain);
+      lowpass.connect(masterGain);
     }
-    inputGain.connect(bass);
-    bass.connect(mid);
-    mid.connect(treble);
-    treble.connect(compressor);
-
-    // Dry path
-    compressor.connect(masterGain);
-
-    // Wet echo loop
-    compressor.connect(delayNode);
-    delayNode.connect(echoTone);
-    echoTone.connect(echoFeedback);
-    echoFeedback.connect(delayNode);
-    echoTone.connect(echoWetGain);
-    echoWetGain.connect(masterGain);
-
     masterGain.connect(analyser);
 
     this.source = source;
-    this.inputGain = inputGain;
     this.highpass = highpass;
     this.lowpass = lowpass;
-    this.bassFilter = bass;
-    this.midFilter = mid;
-    this.trebleFilter = treble;
     this.noiseGateNode = noiseGateNode;
-    this.compressor = compressor;
-    this.delayNode = delayNode;
-    this.echoFeedback = echoFeedback;
-    this.echoTone = echoTone;
-    this.echoWetGain = echoWetGain;
     this.masterGain = masterGain;
     this.analyser = analyser;
 
     this.isMuted = Boolean(options.startMuted);
     this.applySettings(options.settings);
 
-    // Configure audio output routing (Bluetooth speaker or default OS output)
     await this.routeOutput(options.outputDeviceId);
 
     this.isRunning = true;
     this.requestWakeLock();
 
-    // Handle track ending unexpectedly (e.g., OS mic disconnect)
     const track = stream.getAudioTracks()[0];
     if (track) {
       track.onended = () => {
@@ -416,7 +354,6 @@ export class MicEngine {
       };
     }
 
-    // Start meter loop
     const waveformBuf = new Uint8Array(analyser.fftSize);
     const spectrumBuf = new Uint8Array(analyser.frequencyBinCount);
 
@@ -470,7 +407,6 @@ export class MicEngine {
   public async routeOutput(outputDeviceId: string): Promise<void> {
     if (!this.ctx || !this.analyser) return;
 
-    // Clean up any previous media element route
     try {
       this.analyser.disconnect();
     } catch {
@@ -482,9 +418,7 @@ export class MicEngine {
       this.outputAudioEl.srcObject = null;
       this.outputAudioEl = null;
     }
-    this.mediaDest = null;
 
-    // If default output is chosen, auto-detect any connected Bluetooth speaker sink
     let resolvedOutputId = outputDeviceId;
     if (!resolvedOutputId || resolvedOutputId === 'default') {
       try {
@@ -503,112 +437,96 @@ export class MicEngine {
       }
     }
 
-    // Option 1: Direct AudioContext.setSinkId (Chrome 110+, Desktop/Android)
+    // Option 1: Direct AudioContext.setSinkId (lowest latency)
     if (typeof this.ctx.setSinkId === 'function') {
       try {
         await this.ctx.setSinkId(
           !resolvedOutputId || resolvedOutputId === 'default' ? '' : resolvedOutputId
         );
       } catch {
-        // Ignore if device is unavailable, fall back to current OS output
+        // Fallback to default system output
       }
       this.analyser.connect(this.ctx.destination);
       return;
     }
 
-    // Option 2: HTMLAudioElement.setSinkId fallback when specific sink requested
+    // Option 2: Only use HTMLAudioElement.setSinkId when user explicitly picked a device
+    // (avoids extra MediaStreamDestination buffer when system default already targets Bluetooth)
     const testEl = document.createElement('audio') as HTMLAudioElementWithSink;
     testEl.setAttribute('playsinline', 'true');
     if (
-      resolvedOutputId &&
-      resolvedOutputId !== 'default' &&
+      outputDeviceId &&
+      outputDeviceId !== 'default' &&
       typeof testEl.setSinkId === 'function'
     ) {
       const dest = this.ctx.createMediaStreamDestination();
       this.analyser.connect(dest);
       testEl.srcObject = dest.stream;
       testEl.autoplay = true;
-      await testEl.setSinkId(resolvedOutputId);
+      await testEl.setSinkId(outputDeviceId);
       await testEl.play();
-      this.mediaDest = dest;
       this.outputAudioEl = testEl;
       return;
     }
 
-    // Option 3: Standard OS media routing (A2DP Bluetooth when echoCancellation is false)
+    // Option 3: Direct AudioContext destination (lowest latency OS routing)
     this.analyser.connect(this.ctx.destination);
   }
 
   public applySettings(settings: AudioProcessingSettings): void {
+    this.currentGain = settings.gain;
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
 
-    if (this.inputGain) {
-      this.inputGain.gain.setTargetAtTime(settings.gain, now, 0.02);
-    }
     if (this.highpass) {
       this.highpass.frequency.setTargetAtTime(
         settings.highpassEnabled ? 150 : 10,
         now,
-        0.02
+        0.015
       );
     }
     if (this.lowpass) {
       this.lowpass.frequency.setTargetAtTime(
         settings.lowpassEnabled ? 5800 : 20000,
         now,
-        0.02
+        0.015
       );
     }
     if (this.noiseGateNode) {
       const threshParam = this.noiseGateNode.parameters.get('thresholdDb');
       const enabledParam = this.noiseGateNode.parameters.get('enabled');
       if (threshParam) {
-        threshParam.setTargetAtTime(settings.noiseGateThresholdDb, now, 0.02);
+        threshParam.setTargetAtTime(settings.noiseGateThresholdDb, now, 0.015);
       }
       if (enabledParam) {
         enabledParam.setTargetAtTime(settings.noiseGateEnabled ? 1 : 0, now, 0.01);
       }
     }
-    if (this.bassFilter) {
-      this.bassFilter.gain.setTargetAtTime(settings.bassDb, now, 0.02);
-    }
-    if (this.midFilter) {
-      this.midFilter.gain.setTargetAtTime(settings.midDb, now, 0.02);
-    }
-    if (this.trebleFilter) {
-      this.trebleFilter.gain.setTargetAtTime(settings.trebleDb, now, 0.02);
-    }
-    if (this.compressor) {
-      if (settings.compressorEnabled) {
-        this.compressor.threshold.setTargetAtTime(-12, now, 0.02);
-        this.compressor.knee.setTargetAtTime(10, now, 0.02);
-        this.compressor.ratio.setTargetAtTime(8, now, 0.02);
-        this.compressor.attack.setTargetAtTime(0.003, now, 0.02);
-        this.compressor.release.setTargetAtTime(0.15, now, 0.02);
-      } else {
-        this.compressor.threshold.setTargetAtTime(0, now, 0.02);
-        this.compressor.ratio.setTargetAtTime(1, now, 0.02);
-      }
-    }
-    if (this.echoWetGain) {
-      this.echoWetGain.gain.setTargetAtTime(settings.echoAmount, now, 0.02);
-    }
     if (this.masterGain) {
-      this.masterGain.gain.setTargetAtTime(this.isMuted ? 0 : 1, now, 0.015);
+      this.masterGain.gain.setTargetAtTime(
+        this.isMuted ? 0 : this.currentGain,
+        now,
+        0.01
+      );
     }
   }
 
   public setMuted(muted: boolean): void {
     this.isMuted = muted;
     if (this.ctx && this.masterGain) {
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : 1, this.ctx.currentTime, 0.015);
+      this.masterGain.gain.setTargetAtTime(
+        muted ? 0 : this.currentGain,
+        this.ctx.currentTime,
+        0.01
+      );
     }
   }
 
   public async playTestChime(outputDeviceId: string): Promise<void> {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    const tempCtx = new AudioCtx({ latencyHint: 'interactive' }) as AudioContextWithSink;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const tempCtx = new AudioCtx({ latencyHint: 0 }) as AudioContextWithSink;
     if (tempCtx.state === 'suspended') {
       await tempCtx.resume();
     }
@@ -631,7 +549,11 @@ export class MicEngine {
       }
     }
 
-    if (resolvedOutputId && resolvedOutputId !== 'default' && typeof tempCtx.setSinkId === 'function') {
+    if (
+      resolvedOutputId &&
+      resolvedOutputId !== 'default' &&
+      typeof tempCtx.setSinkId === 'function'
+    ) {
       try {
         await tempCtx.setSinkId(resolvedOutputId);
       } catch {
@@ -647,22 +569,22 @@ export class MicEngine {
     const testEl = document.createElement('audio') as HTMLAudioElementWithSink;
     testEl.setAttribute('playsinline', 'true');
     if (
-      resolvedOutputId &&
-      resolvedOutputId !== 'default' &&
+      outputDeviceId &&
+      outputDeviceId !== 'default' &&
       typeof tempCtx.setSinkId !== 'function' &&
       typeof testEl.setSinkId === 'function'
     ) {
       const dest = tempCtx.createMediaStreamDestination();
       master.connect(dest);
       testEl.srcObject = dest.stream;
-      await testEl.setSinkId(resolvedOutputId);
+      await testEl.setSinkId(outputDeviceId);
       await testEl.play();
       audioEl = testEl;
     } else {
       master.connect(tempCtx.destination);
     }
 
-    const notes = [523.25, 659.25, 783.99]; // C5 - E5 - G5
+    const notes = [523.25, 659.25, 783.99];
     notes.forEach((freq, idx) => {
       const osc = tempCtx.createOscillator();
       const env = tempCtx.createGain();
@@ -746,21 +668,11 @@ export class MicEngine {
       this.ctx = null;
     }
 
-    this.inputGain = null;
     this.highpass = null;
     this.lowpass = null;
-    this.bassFilter = null;
-    this.midFilter = null;
-    this.trebleFilter = null;
     this.noiseGateNode = null;
-    this.compressor = null;
-    this.delayNode = null;
-    this.echoFeedback = null;
-    this.echoTone = null;
-    this.echoWetGain = null;
     this.masterGain = null;
     this.analyser = null;
-    this.mediaDest = null;
 
     await this.releaseWakeLock();
   }
